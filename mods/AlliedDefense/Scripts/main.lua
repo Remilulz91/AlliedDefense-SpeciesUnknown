@@ -1,4 +1,4 @@
--- AlliedDefense v1.4.3 - Species: Unknown (UE4SS Lua)
+-- AlliedDefense v1.4.4 - Species: Unknown (UE4SS Lua)
 -- Author: Remilulz_91
 --
 -- Ceiling turrets (BP_SentryGun_C) no longer target players and shoot monsters instead.
@@ -38,7 +38,7 @@
 -- Since 1.4.2 the code is split into several files, loaded in this order into one shared
 -- environment (a table that falls back to the global one): a name set at the top of a file
 -- is visible to the files loaded after it, and nothing leaks into other mods.
-local VERSION = "1.4.3"
+local VERSION = "1.4.4"
 local MOD = "AlliedDefense"
 
 local FILES = { "core", "turrets", "protect", "board", "upgrades", "keys" }

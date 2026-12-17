@@ -201,14 +201,20 @@ function flushPerf()
     local names = {}
     for k in pairs(perf.parts) do names[#names + 1] = k end
     table.sort(names)
+    -- v1.4.4-test1: every part, with its call count and its TOTAL time over the 30 s (the
+    -- clock ticks in 1 ms steps on Windows: a single fast call reads 0, the totals still add
+    -- up), plus the Lua memory, to find what costs frame time.
     local out = {}
+    local grand = 0
     for _, k in ipairs(names) do
         local p = perf.parts[k]
-        if p.max >= 1 then
-            out[#out + 1] = string.format("%s=%.1f/%.0f", k, p.total / math.max(p.n, 1), p.max)
+        grand = grand + p.total
+        if p.total >= 1 or p.max >= 1 then
+            out[#out + 1] = string.format("%s n=%d tot=%.0f max=%.0f", k, p.n, p.total, p.max)
         end
     end
-    if #out > 0 then log("PERF 30s (avg/max ms, parts >= 1 ms): %s", table.concat(out, "  ")) end
+    log("PERF 30s: total %.0f ms (%.1f ms/s), Lua %.0f KB | %s", grand, grand / 30,
+        collectgarbage("count"), table.concat(out, "  "))
     perf.parts = {}
 end
 

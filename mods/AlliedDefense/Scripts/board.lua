@@ -639,7 +639,31 @@ function board.context()
     return false
 end
 
+-- v1.4.4: the Board's pages exist all the time in the lobby; going through their entries every
+-- second is only needed while the Personal Board (terminal) is on screen. Closed: every 10 s,
+-- so the entries are still there before it is opened. Unknown state: as before.
+board.slowNext = 0
+function boardTerminalOpen()
+    local w = FindFirstOf(BOARD.pageClass)
+    if not valid(w) then return nil end
+    local mw = readProp(w, "mainWidget")
+    if not valid(mw) then return nil end
+    local ok, v = pcall(function() return mw:IsInViewport() end)
+    if not ok or type(v) ~= "boolean" then return nil end
+    return v
+end
+
 function boardStep()
+    local open = boardTerminalOpen()
+    if open ~= board.lastOpen then
+        board.lastOpen = open
+        if cfg.debugLogs then log("BOARD: terminal %s", open == nil and "state unknown" or (open and "open" or "closed")) end
+    end
+    if open == false then
+        local now = os.clock()
+        if now < board.slowNext then return end
+        board.slowNext = now + 10
+    end
     if upgradesStep then pcall(upgradesStep) end   -- upgrades.lua (UPGRADES page)
     if not cfg.boardSettings then return end
     if not valid(FindFirstOf(BOARD.pageClass)) then return end
@@ -682,8 +706,10 @@ function background()
     -- the snapshot holds UObjects: it must NEVER survive this tick, even after an error
     tickSnap = nil
     local okSnap = pcall(function()
-        refreshLists(true)
-        tickSnap = monstersNow()
+        timed("snapshot", function()
+            refreshLists(true)
+            tickSnap = monstersNow()
+        end)
     end)
     if not okSnap then tickSnap = nil end
     local okSteps, errSteps = pcall(function()

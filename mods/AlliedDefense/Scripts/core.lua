@@ -17,6 +17,8 @@ default("playerBaseClass", "BP_ParentCharacter_C")
 default("range", 3000)
 default("monsterInitAgro", 30.0)
 default("monsterAgroPerCall", 1.0)
+default("hookThrottleSeconds", 0.25)   -- v1.4.4: heavy per-turret work in the hooks, at most this often
+default("monsterAgroPerSecond", 60.0)  -- v1.4.4: aggro added per second of selection (> agro_cool_rate 50)
 default("wakeOnMonster", true)
 default("wakeRetrySeconds", 5)
 default("ignorePlayers", true)

@@ -238,6 +238,14 @@ AlliedDefense-SpeciesUnknown/
 
 ## Changelog
 
+- **1.4.4** — performance. Measured in a fight with BigRobot and its drones, the mod's game-thread
+  time drops from up to ~100 ms per second to ~20-35 ms: the heavy work done in the turrets'
+  target-selection hooks (going through players, monsters and the potential targets) now runs at
+  most 4 times a second per turret instead of on every call (aggro added per second of selection),
+  the mod's own aggro calls no longer go through its own hook, turret colours are only recomputed
+  when the target changes, and the turret class is no longer looked up every 5 s in the menu and
+  the lobby (only after a map load). The Board is gone through every second only while the
+  Personal Board is on screen. Tested on the second map (turrets added by the game update): works.
 - **1.4.3** — the frozen ghost is shot until it thaws. The ghost has two frozen stages: up in the
   air while the frost weapon hits it (`IsFrozen`), then on the ground frozen solid for ~25 s
   (`IsFrozen` back to false, `FrostValue` melting); turrets now shoot it in both

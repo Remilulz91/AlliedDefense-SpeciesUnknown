@@ -108,6 +108,7 @@ end
 -- (v0.5-0.6 replaced the player with None: the None entry won SelectTrg ->
 --  current_trg = None -> turrets stopped shooting BigRobot/drones.)
 function preAddToAgro(ctx, pTrg, pValue, pInit)
+    if ownAgroCall then return end
     local t = getSelf(ctx)
     local b = behave(t)
     if b == nil or b == "chaos" then return end
@@ -200,14 +201,35 @@ end
 
 -- Right before target selection: clean the table, add monsters.
 lastTrg = {}
-function addNearbyMonsters(t)
+-- v1.4.4 performance: the game calls SelectTrg, CurrentTrg_Handle and Handle_Shoot many
+-- times a second per awake turret (PERF: up to 6 000 SelectTrg calls per 30 s, ~65 ms/s of
+-- game-thread time in a fight). Their heavy part (going through the players, the monsters and
+-- the potential_trgs map) now runs at most every hookThrottleSeconds per turret and per job;
+-- the cheap checks (a player or untargetable target is dropped) still run on every call.
+hookThrottle = {}
+function throttled(t, job)
+    local key = shortName(t) .. job
+    local now = os.clock()
+    local last = hookThrottle[key]
+    if last and (now - last) < cfg.hookThrottleSeconds then return false, 0 end
+    hookThrottle[key] = now
+    return true, last and math.min(now - last, 1.0) or cfg.hookThrottleSeconds
+end
+
+-- our own AddToAgroTable calls (below) go through our AddToAgroTable hook too: skipped there
+ownAgroCall = false
+function addNearbyMonsters(t, dt)
     local r2 = turretRange2(t)
+    -- aggro per second of selection instead of per call (calls are throttled now)
+    local add = math.max(cfg.monsterAgroPerCall, cfg.monsterAgroPerSecond * (dt or cfg.hookThrottleSeconds))
     for _, m in ipairs(liveList(cache.monsters)) do
         if isTargetable(m) and dist2(t, m) <= r2 then
+            ownAgroCall = true
             local ok, err = pcall(function()
                 t:AddToAgroTable(m, cfg.monsterInitAgro, true)
-                t:AddToAgroTable(m, cfg.monsterAgroPerCall, false)
+                t:AddToAgroTable(m, add, false)
             end)
+            ownAgroCall = false
             if not ok then logErr("AddToAgroTable", err) end
         end
     end
@@ -225,14 +247,17 @@ function preSelectTrg(ctx)
     if b == nil then return end
     refreshLists(false)
     if b == "neutral" then dropAnyTarget(t) return end
+    local heavy, dt = throttled(t, "select")
     if b == "ally" and cfg.ignorePlayers then
-        for _, p in ipairs(liveList(cache.players)) do pcall(function() t:RemoveFromAgroTable(p) end) end
-        -- purge a possible None entry (the game does it too)
-        pcall(function() t:RemoveFromAgroTable(nil) end)
-        purgePlayersFromPotential(t)
+        if heavy then
+            for _, p in ipairs(liveList(cache.players)) do pcall(function() t:RemoveFromAgroTable(p) end) end
+            -- purge a possible None entry (the game does it too)
+            pcall(function() t:RemoveFromAgroTable(nil) end)
+            purgePlayersFromPotential(t)
+        end
         fixPlayerTarget(t, "select")
     end
-    addNearbyMonsters(t)   -- ally and chaos
+    if heavy then addNearbyMonsters(t, dt) end   -- ally and chaos
 end
 
 ---------------------------------------------------------------------------
@@ -385,22 +410,35 @@ function preShootInner(ctx)
     if b ~= nil and valid(t) and hasAuthority(t) then pcall(fixUntargetableTarget, t, "shoot") end
     if b == "neutral" then dropAnyTarget(t) return end
     if b ~= "ally" or not cfg.ignorePlayers then return end
-    purgePlayersFromPotential(t)
+    if throttled(t, "purge") then purgePlayersFromPotential(t) end
     fixPlayerTarget(t, "shoot")
 end
 
 -- v1.3.0: colours follow the target right away (not only on the 1 s background tick)
+lastTrgAddr = {}
 function preShoot(ctx)
     preShootInner(ctx)
     if colorHookFn then
         local t = getSelf(ctx)
-        if valid(t) then pcall(colorHookFn, t, shortName(t)) end
+        if valid(t) then
+            -- v1.4.4: colours only when the target changed (or every hookThrottleSeconds)
+            local name = shortName(t)
+            local a = addr(readProp(t, "current_trg")) or 0
+            if lastTrgAddr[name] ~= a or throttled(t, "color") then
+                lastTrgAddr[name] = a
+                pcall(colorHookFn, t, name)
+            end
+        end
     end
 end
 
 -- v1.1.0: real shots only (Handle_Shoot): also hit an armed canister next to the target
 function preShootFire(ctx)
     preShoot(ctx)
+    -- v1.4.4: Handle_Shoot runs every frame while a turret is awake, mostly with no target:
+    -- nothing to do then for the fire rate or the canisters
+    local tc = getSelf(ctx)
+    if not valid(tc) or not valid(readProp(tc, "current_trg")) then return end
     -- v1.4.2: turret upgrades (upgrades.lua) set the fire rate from its target
     if applyUpgradeDamage then
         local t0 = getSelf(ctx)
@@ -504,15 +542,35 @@ end
 -- v0.9.3: StaticFindObject on a path that does not exist (e.g. the turret class in the
 -- hangar) costs ~10 ms. The lookup now runs every 5 s while the class is missing, every
 -- 10 s once all hooks are installed (to notice a level change), every 2 s otherwise.
-hookCheck = { last = -100 }
+-- v1.4.4: a missing class still costs ~13 ms a lookup (seen in the lobby every 5 s, a small
+-- regular hitch). While the class is missing it is now looked up only during the 60 s that
+-- follow a map load (every 2 s), then every 30 s only (in case turrets stream in late).
+-- Same after a mission: back in the lobby the class is gone again.
+hookCheck = { last = -100, windowUntil = 0, mapHook = false }
+if not hookCheck.mapHook then
+    hookCheck.mapHook = pcall(RegisterLoadMapPostHook, function(engine, world)
+        -- no turrets in the main menu and the lobby: no fast lookups there
+        local name = ""
+        pcall(function() name = world:get():GetFName():ToString() end)
+        local quiet = name:find("Lobby", 1, true) or name:find("MainMenu", 1, true)
+        hookCheck.windowUntil = quiet and 0 or (os.clock() + 60)
+        hookCheck.last = -100
+        if cfg.debugLogs then log("Map loaded: %s%s", name ~= "" and name or "?", quiet and " (no turret lookup)" or "") end
+    end)
+    if cfg.debugLogs then log("Map-load callback %s", hookCheck.mapHook and "in" or "not available") end
+end
 function tryRegisterHooks()
     local now0 = os.clock()
     local done = hookState.classAddr ~= nil and #hookState.pending == 0 and not hookState.needSensors
     local interval = done and 10 or (hookState.classAddr ~= nil and 2 or 5)
+    if hookState.classAddr == nil or hookCheck.missing then
+        interval = (hookCheck.mapHook and now0 <= hookCheck.windowUntil) and 2 or 30
+    end
     if (now0 - hookCheck.last) < interval then return end
     hookCheck.last = now0
     local cls = safe(function() return StaticFindObject(cfg.turretClassPath) end)
-    if not valid(cls) then return end
+    if not valid(cls) then hookCheck.missing = true return end
+    hookCheck.missing = false
     local a = addr(cls)
     local now = os.clock()
 
@@ -927,8 +985,13 @@ function applyColor(t, name)
 end
 colorHookFn = applyColor
 
+-- v1.4.4: ~100 turrets in a level; each second only a third of them is gone through (each
+-- turret every 3 s; an awake turret's colour also follows its target in the shoot hooks)
+settingsTick = 0
 function applyTurretSettings()
-    for _, t in ipairs(findAll(cfg.turretClass)) do
+    settingsTick = settingsTick + 1
+    for i, t in ipairs(findAll(cfg.turretClass)) do
+        if (i + settingsTick) % 3 ~= 0 then goto continue end
         local name = shortName(t)
         pcall(applyColor, t, name)
         if not hasAuthority(t) then goto continue end   -- client: colours only
