@@ -730,10 +730,49 @@ end
 -- inside UE4SS right after it was added, one in the hangar with nothing happening). The
 -- health is now restored from the turret's own shoot hooks (game thread, every shot) and
 -- from the 1 s background loop as a fallback.
-LoopAsync(cfg.backgroundIntervalMs, function()
-    ExecuteInGameThread(function()
-        local ok, err = pcall(background)
-        if not ok then logErr("background", err) end
+--
+-- v1.4.5: LoopAsync (like ExecuteWithDelay) runs its callback on another thread, with the same
+-- Lua memory as the hooks; an ExecuteInGameThread inside it does not help, the outer callback
+-- still runs on that thread. If both run at the same moment the game crashes in UE4SS.dll
+-- (seen in MysteryContract v0.4.0, crash dump). The 1 s background loop now runs on the game's
+-- own thread with ExecuteInGameThreadWithDelay: each run schedules the next one at its end,
+-- even after an error, and never two at once. Older UE4SS without it: the old LoopAsync.
+bgTimer = { waiting = false, fallback = false }
+
+function startLoopAsyncFallback(why)
+    if bgTimer.fallback then return end
+    bgTimer.fallback = true
+    LoopAsync(cfg.backgroundIntervalMs, function()
+        ExecuteInGameThread(function()
+            local ok, err = pcall(background)
+            if not ok then logErr("background", err) end
+        end)
+        return false
     end)
-    return false
-end)
+    log("TIMERS: LoopAsync (%s)", why)
+end
+
+function scheduleBackground()
+    if bgTimer.waiting or bgTimer.fallback then return end
+    bgTimer.waiting = true
+    local ok, err = pcall(ExecuteInGameThreadWithDelay, cfg.backgroundIntervalMs, backgroundRun)
+    if not ok then
+        bgTimer.waiting = false
+        logErr("timer background", err)
+        startLoopAsyncFallback("game thread timer failed")
+    end
+end
+
+function backgroundRun()
+    bgTimer.waiting = false
+    local ok, err = pcall(background)
+    if not ok then logErr("background", err) end
+    scheduleBackground()
+end
+
+if type(ExecuteInGameThreadWithDelay) == "function" then
+    log("TIMERS: game thread (ExecuteInGameThreadWithDelay)")
+    scheduleBackground()
+else
+    startLoopAsyncFallback("older UE4SS: no ExecuteInGameThreadWithDelay")
+end

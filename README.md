@@ -238,6 +238,12 @@ AlliedDefense-SpeciesUnknown/
 
 ## Changelog
 
+- **1.4.5** — crash safety: the 1 s background loop no longer uses `LoopAsync`, whose callback runs
+  on another thread with the same Lua memory as the turret hooks (if both run at the same moment,
+  the game can crash in UE4SS.dll; seen in MysteryContract v0.4.0 with a crash dump). It now runs
+  on the game's own thread with `ExecuteInGameThreadWithDelay`, each run scheduling the next one
+  (log line `TIMERS: game thread`). Older UE4SS builds without it keep the old timer
+  (`TIMERS: LoopAsync`). Same interval, same work.
 - **1.4.4** — performance. Measured in a fight with BigRobot and its drones, the mod's game-thread
   time drops from up to ~100 ms per second to ~20-35 ms: the heavy work done in the turrets'
   target-selection hooks (going through players, monsters and the potential targets) now runs at
