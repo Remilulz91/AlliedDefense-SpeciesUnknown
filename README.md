@@ -238,6 +238,11 @@ AlliedDefense-SpeciesUnknown/
 
 ## Changelog
 
+- **1.4.6** — turrets no longer shoot buried monsters. The sand worm (`BP_SmallSandWorm_C`) and
+  the snow face hugger (`BP_SnowSpider_C`) dig into the ground; the game kept its target on them
+  and a turret could fire into the sand or snow for minutes. While their `IsUnderground` flag is
+  set they are now ignored, like the shielded Eye, and targeted again as soon as they come out.
+  The rule is added even to an older `config.lua`. Ctrl+F6 also shows `IsUnderground`.
 - **1.4.5** — crash safety: the 1 s background loop no longer uses `LoopAsync`, whose callback runs
   on another thread with the same Lua memory as the turret hooks (if both run at the same moment,
   the game can crash in UE4SS.dll; seen in MysteryContract v0.4.0 with a crash dump). It now runs

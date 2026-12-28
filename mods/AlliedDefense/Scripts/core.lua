@@ -33,7 +33,13 @@ default("playerWakeThreshold", 1000000.0)
 default("playerAgroToNone", false)
 default("hidePlayersFromSensor", true)
 default("retargetToMonster", false)
-default("targetUnlessTrue", { BP_Monster_Eye_C = "HaveShield" })
+default("targetUnlessTrue", { BP_Monster_Eye_C = "HaveShield", BP_SmallSandWorm_C = "IsUnderground", BP_SnowSpider_C = "IsUnderground" })
+-- v1.4.6: a config.lua from before 1.4.6 (kept or edited by the player) has no rule for the
+-- buried sand worm / snow face hugger: add the missing ones, the player's own rules are kept.
+if type(cfg.targetUnlessTrue) ~= "table" then cfg.targetUnlessTrue = {} end
+for cn, prop in pairs({ BP_SmallSandWorm_C = "IsUnderground", BP_SnowSpider_C = "IsUnderground" }) do
+    if cfg.targetUnlessTrue[cn] == nil then cfg.targetUnlessTrue[cn] = prop end
+end
 default("purgePotentialTargets", true)
 default("allyFireColor", { R = 0.0, G = 1.0, B = 0.2, A = 1.0 })
 -- v1.3.0: an old config.lua (<= 1.2.0) still holds the former blue default -> new green

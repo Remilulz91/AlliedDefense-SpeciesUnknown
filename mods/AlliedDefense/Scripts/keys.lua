@@ -93,9 +93,9 @@ function inspect()
             -- why not: the turret ignores dead monsters, the unfrozen ghost, the shielded Eye
             if dead <= 5 then
                 local why = {}
-                for _, pn in ipairs({ "IsDead", "IsFrozen", "HaveShield" }) do
+                for _, pn in ipairs({ "IsDead", "IsFrozen", "HaveShield", "IsUnderground" }) do
                     local v = readProp(m, pn)
-                    if v ~= nil then why[#why + 1] = pn .. "=" .. tostring(v) end
+                    if type(v) == "boolean" then why[#why + 1] = pn .. "=" .. tostring(v) end
                 end
                 log("  monster %s  targetable=false  %s", tag(m), table.concat(why, "  "))
             end
@@ -358,6 +358,118 @@ function ghostWatch()
             end
             ghostWatchState.last[key] = last
             if #changes > 0 then log("GHOST %s: %s", key, table.concat(changes, "  ")) end
+        end
+    end
+end
+
+-- v1.4.6, diagnostic (debugLogs = true only): a turret kept shooting a BP_SmallSandWorm_C
+-- hidden in the sand (map 2). For each sand worm that is a turret's current target, its
+-- flags (every bool / byte / enum / int property, and the floats that look like a state)
+-- are logged once, then each time one changes, with its height, IsHidden, its collision and
+-- what the turret thinks it sees. The flag that flips when the worm burrows is the fix.
+WORM_CLASSES = { BP_SmallSandWorm_C = true, BP_SnowSpider_C = true }   -- v1.4.6: + snow face hugger
+WORM_FLOAT_WORDS = { "burrow", "ground", "under", "dig", "hide", "hidden", "emerge", "surface", "sand",
+    "bur", "depth", "height", "visib", "state", "attack", "jump" }
+WORM_TYPES = { BoolProperty = true, ByteProperty = true, EnumProperty = true, IntProperty = true }
+wormWatchState = { props = {}, last = {} }
+function wormWatchProps(w)
+    local list = {}
+    local cls = w:GetClass()
+    local depth = 0
+    while valid(cls) and depth < 8 do
+        local cn = shortName(cls)
+        if cn == "Pawn" or cn == "Character" or cn == "Actor" then break end
+        pcall(function()
+            cls:ForEachProperty(function(p)
+                local pt = shortName(p:GetClass())
+                local n = p:GetFName():ToString()
+                if WORM_TYPES[pt] then
+                    list[#list + 1] = n
+                elseif pt == "FloatProperty" or pt == "DoubleProperty" then
+                    local nl = n:lower()
+                    for _, wd in ipairs(WORM_FLOAT_WORDS) do
+                        if nl:find(wd, 1, true) then list[#list + 1] = n break end
+                    end
+                end
+            end)
+        end)
+        local ok, sup = pcall(function() return cls:GetSuperStruct() end)
+        if not ok then break end
+        cls = sup
+        depth = depth + 1
+    end
+    return list
+end
+
+function wormValue(v)
+    if type(v) == "number" then return string.format("%.2f", v) end
+    if type(v) == "boolean" or type(v) == "string" then return tostring(v) end
+    local ok, t = pcall(function() return v:ToString() end)
+    return ok and tostring(t) or "?"
+end
+
+-- v1.4.6, diagnostic: every sand worm / snow face hugger, turret or not. Logs each time its
+-- IsUnderground flag changes, so the fix can be confirmed without a turret nearby.
+undergroundState = {}
+function undergroundWatch()
+    for _, e in ipairs(cache.allMonsters or {}) do
+        if WORM_CLASSES[e.cls] then
+            local m = live(e)
+            if m then
+                local v = readProp(m, "IsUnderground")
+                if type(v) == "boolean" then
+                    local key = shortName(m)
+                    local was = undergroundState[key]
+                    if was ~= v then
+                        undergroundState[key] = v
+                        if was ~= nil or v then
+                            log("UNDERGROUND %s: %s -> %s (targetable=%s)", key, tostring(was), tostring(v), tostring(isTargetable(m)))
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function wormWatch()
+    if not cfg.debugLogs then return end
+    pcall(undergroundWatch)
+    for _, t in ipairs(findAll(cfg.turretClass)) do
+        local w = readProp(t, "current_trg")
+        local wcls = valid(w) and className(w)
+        if wcls and WORM_CLASSES[wcls] then
+            if not wormWatchState.props[wcls] then
+                wormWatchState.props[wcls] = wormWatchProps(w)
+                log("WORM: %s, watching %d properties: %s", wcls, #wormWatchState.props[wcls], table.concat(wormWatchState.props[wcls], ", "))
+            end
+            local props = wormWatchState.props[wcls]
+            local key = shortName(w)
+            local last = wormWatchState.last[key] or {}
+            local cur = {}
+            for _, n in ipairs(props) do cur[n] = wormValue(readProp(w, n)) end
+            local loc = safe(function() return w:K2_GetActorLocation() end)
+            cur["Z"] = loc and string.format("%.0f", loc.Z) or "?"
+            cur["IsHidden"] = wormValue(safe(function() return w:IsHidden() end))
+            cur["Collision"] = wormValue(safe(function() return w:GetActorEnableCollision() end))
+            cur["turret.can_see"] = wormValue(readProp(t, "can_see"))
+            cur["turret.rep_is_trg_visible"] = wormValue(readProp(t, "rep_is_trg_visible"))
+            local changes = {}
+            local names = { "Z", "IsHidden", "Collision", "turret.can_see", "turret.rep_is_trg_visible" }
+            for _, n in ipairs(props) do names[#names + 1] = n end
+            for _, n in ipairs(names) do
+                -- the height alone changes all the time: only a move of 50 cm or more counts
+                local moved = true
+                if n == "Z" and last.Z and cur.Z ~= "?" and last.Z ~= "?" then
+                    moved = math.abs(tonumber(cur.Z) - tonumber(last.Z)) >= 50
+                end
+                if last[n] ~= cur[n] and moved then
+                    changes[#changes + 1] = n .. (last[n] and (" " .. last[n] .. " -> ") or " = ") .. cur[n]
+                    last[n] = cur[n]
+                end
+            end
+            wormWatchState.last[key] = last
+            if #changes > 0 then log("WORM %s (target of %s): %s", key, shortName(t), table.concat(changes, "  ")) end
         end
     end
 end

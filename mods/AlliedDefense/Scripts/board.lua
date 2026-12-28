@@ -700,7 +700,7 @@ function background()
         { "dmgHooks", tryRegisterDamageHooks }, { "restore", restoreHookFn }, { "allyHits", checkAllyHits },
         { "phases", updatePhases }, { "canisters", refreshCanisters }, { "unstick", unstickTurrets }, { "settings", applyTurretSettings }, { "wake", wakeTurrets },
         { "purge", purgeAllPlayers }, { "inject", injectAll }, { "dumpMonsters", dumpMonsters },
-        { "dumpDamage", dumpDamageFunctions }, { "ghostWatch", ghostWatch },
+        { "dumpDamage", dumpDamageFunctions }, { "ghostWatch", ghostWatch }, { "wormWatch", wormWatch },
     }
     local total, parts = 0, {}
     -- the snapshot holds UObjects: it must NEVER survive this tick, even after an error

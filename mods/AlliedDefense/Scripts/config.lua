@@ -80,7 +80,9 @@ return {
     targetOnlyWhen = { BP_Monster_Ghost_C = "IsFrozen" },
     ghostFrozenOnGround = true, -- v1.4.3: also shoot the ghost lying on the ground frozen solid (FrostValue melting)
     -- Monsters NOT targeted while a boolean property is true (Eye: shield blocks bullets)
-    targetUnlessTrue = { BP_Monster_Eye_C = "HaveShield" },
+    -- v1.4.6: sand worm (BP_SmallSandWorm_C) and snow face hugger (BP_SnowSpider_C) while buried
+    targetUnlessTrue = { BP_Monster_Eye_C = "HaveShield", BP_SmallSandWorm_C = "IsUnderground",
+        BP_SnowSpider_C = "IsUnderground" },
     -- Vanilla "friend" monsters, used as a substitute to make a player a "friend"
     friendSubstituteClasses = { "BP_BigRobot_C" },   -- not drones: they are constantly destroyed
 
