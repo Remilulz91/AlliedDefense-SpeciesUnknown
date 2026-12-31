@@ -411,9 +411,20 @@ end
 -- v1.4.6, diagnostic: every sand worm / snow face hugger, turret or not. Logs each time its
 -- IsUnderground flag changes, so the fix can be confirmed without a turret nearby.
 undergroundState = {}
+-- v1.4.7: at most 10 monsters per call, in turn (it read every worm of the map in one frame)
+undergroundNext = 0
 function undergroundWatch()
+    local list = {}
     for _, e in ipairs(cache.allMonsters or {}) do
-        if WORM_CLASSES[e.cls] then
+        if WORM_CLASSES[e.cls] then list[#list + 1] = e end
+    end
+    local n = #list
+    if n == 0 then return end
+    local start = undergroundNext % n
+    undergroundNext = start + 10
+    for k = 0, math.min(10, n) - 1 do
+        local e = list[(start + k) % n + 1]
+        do
             local m = live(e)
             if m then
                 local v = readProp(m, "IsUnderground")
@@ -432,10 +443,20 @@ function undergroundWatch()
     end
 end
 
+-- v1.4.7: one targeted worm per call, in turn (all of them in one frame: up to 41 ms)
+wormNext = 0
 function wormWatch()
     if not cfg.debugLogs then return end
     pcall(undergroundWatch)
+    local targeted = {}
     for _, t in ipairs(findAll(cfg.turretClass)) do
+        local w = readProp(t, "current_trg")
+        local wcls = valid(w) and className(w)
+        if wcls and WORM_CLASSES[wcls] then targeted[#targeted + 1] = t end
+    end
+    if #targeted == 0 then return end
+    wormNext = wormNext % #targeted + 1
+    for _, t in ipairs({ targeted[wormNext] }) do
         local w = readProp(t, "current_trg")
         local wcls = valid(w) and className(w)
         if wcls and WORM_CLASSES[wcls] then

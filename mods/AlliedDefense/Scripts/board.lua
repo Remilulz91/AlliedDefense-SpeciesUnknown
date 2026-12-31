@@ -643,87 +643,189 @@ end
 -- second is only needed while the Personal Board (terminal) is on screen. Closed: every 10 s,
 -- so the entries are still there before it is opened. Unknown state: as before.
 board.slowNext = 0
+-- v1.4.7: returns open (true/false) or nil + the reason it could not tell (logged with debugLogs:
+-- in 1.4.6 it always said "unknown", so the 10 s slowdown never applied in the lobby)
 function boardTerminalOpen()
-    local w = FindFirstOf(BOARD.pageClass)
-    if not valid(w) then return nil end
-    local mw = readProp(w, "mainWidget")
-    if not valid(mw) then return nil end
-    local ok, v = pcall(function() return mw:IsInViewport() end)
-    if not ok or type(v) ~= "boolean" then return nil end
-    return v
+    -- (1.4.6 used FindFirstOf, which can return a page without a mainWidget, e.g. the class
+    -- default object: every page is now checked, open as soon as one is on screen)
+    local seen, why = 0, "no Board page"
+    for _, w in ipairs(findAll(BOARD.pageClass)) do
+        local mw = valid(w) and readProp(w, "mainWidget")
+        if valid(mw) then
+            local ok, v = pcall(function() return mw:IsInViewport() end)
+            if ok and type(v) == "boolean" then
+                seen = seen + 1
+                if v then return true end
+            else
+                why = "mainWidget:IsInViewport " .. (ok and ("returned " .. type(v)) or ("failed: " .. tostring(v)))
+            end
+        elseif valid(w) then
+            why = "page without a valid mainWidget"
+        end
+    end
+    if seen > 0 then return false end
+    return nil, why
 end
 
-function boardStep()
-    local open = boardTerminalOpen()
-    if open ~= board.lastOpen then
-        board.lastOpen = open
-        if cfg.debugLogs then log("BOARD: terminal %s", open == nil and "state unknown" or (open and "open" or "closed")) end
+-- v1.4.7: the Board and the UPGRADES list both have 8 pages; going through all of them in one
+-- frame cost 11-14 ms every second in the lobby. Each call now dresses a few pages in turn
+-- (all of them are refreshed within a few seconds; a click still refreshes everything at
+-- once). When a page is missing our entries (first visit, new page), every page is done in
+-- that call, so the entries appear at once.
+BOARD_PAGES_PER_TICK = 2
+function boardRotate(state, pages, doPage, forceAll)
+    local n = #pages
+    if n == 0 then return 0 end
+    local added, done = 0, {}
+    local function run(i)
+        if done[i] then return end
+        done[i] = true
+        added = added + (doPage(pages[i]) or 0)
+    end
+    if forceAll then
+        for i = 1, n do run(i) end
+    else
+        local start = (state.rr or 0) % n
+        for k = 0, math.min(BOARD_PAGES_PER_TICK, n) - 1 do run((start + k) % n + 1) end
+        state.rr = (start + BOARD_PAGES_PER_TICK) % n
+        if added > 0 then for i = 1, n do run(i) end end
+    end
+    return added
+end
+
+-- true when this tick must be skipped (terminal closed: the pages are only refreshed every 10 s)
+function boardThrottled()
+    local open, why = boardTerminalOpen()
+    -- v1.4.7: the lobby's Board exists = no mission running (read by tryRegisterHooks: no
+    -- turret class lookup while in the lobby, 14 ms every 30 s)
+    board.present = not (open == nil and why == "no Board page")
+    if not board.present then board.filled, board.fillCalls = false, 0 end
+    -- until our entries are in (first seconds in the lobby), every second, closed or not
+    if not board.filled then return false end
+    local state = open == nil and ("unknown: " .. tostring(why)) or (open and "open" or "closed")
+    if state ~= board.lastOpen then
+        board.lastOpen = state
+        if cfg.debugLogs then log("BOARD: terminal %s", state) end
     end
     if open == false then
         local now = os.clock()
-        if now < board.slowNext then return end
+        if now < board.slowNext then return true end
         board.slowNext = now + 10
     end
-    if upgradesStep then pcall(upgradesStep) end   -- upgrades.lua (UPGRADES page)
+    return false
+end
+
+function boardStep()
+    board.skip = boardThrottled()   -- also read by the UPGRADES slice (upgrades.lua)
+    if board.skip then return end
     if not cfg.boardSettings then return end
     if not valid(FindFirstOf(BOARD.pageClass)) then return end
     boardInstallHooks()
-    pcall(board.context)
-    local added, pages = 0, 0
-    for _, w in ipairs(boardPages()) do
+    local lang, locked = board.lang, board.locked
+    local okC, changed = pcall(board.context)
+    local forceAll = (okC and changed == true) or board.lang ~= lang or board.locked ~= locked
+    board.rot = board.rot or {}
+    local pages = 0
+    local added = boardRotate(board.rot, boardPages(), function(w)
         local ok, res = pcall(boardFit, w)
-        if not ok then boardLogOnce("fit", "BOARD: could not add the entries: %s", tostring(res))
-        elseif res > 0 then added = added + res pages = pages + 1 end
+        if not ok then boardLogOnce("fit", "BOARD: could not add the entries: %s", tostring(res)) res = 0
+        elseif res > 0 then pages = pages + 1 end
         for key, e in pairs(boardEntries(w)) do
             local it = itemOf(key)
             if it then pcall(boardDress, e, it) end
         end
         for _, hd in ipairs(headersOf(w)) do pcall(dressHeader, hd) end
-    end
+        return res
+    end, forceAll)
     if added > 0 then
         log("BOARD: %d Allied Defense entries added to %d SHOP page(s) (mode %s)", added, pages, cfg.mode)
+    end
+    -- entries added, or a full turn of the pages without anything to add: the Board is ready
+    board.fillCalls = (board.fillCalls or 0) + 1
+    if added > 0 or board.fillCalls >= 8 then board.filled = true end
+end
+
+-- v1.4.7: the UPGRADES list has its own slice (it was done in the Board's frame before)
+function upgradesSlice()
+    if board.skip then return end
+    if upgradesStep then upgradesStep() end
+end
+
+-- v1.4.7: the background work no longer runs in ONE frame every second (5-8 ms in a single
+-- frame = a visible frame-time spike, reported on Nexus). The same steps, still each once per
+-- cycle (cfg.backgroundIntervalMs, 1 s), are split into slices that run on separate frames,
+-- one slice every interval / #slices ms. The monster snapshot holds UObjects: it is built at
+-- the start of a slice that needs it and dropped at its end, never kept to the next frame.
+-- Steps are named, not referenced: some are defined by files loaded after this one.
+BG_SLICES = {
+    { name = "board", steps = { { "board", "boardStep" } } },
+    { name = "upgrades", steps = { { "upgrades", "upgradesSlice" } } },
+    { name = "lists", steps = { { "lists", "refreshLists", true }, { "hooks", "tryRegisterHooks" },
+        { "dmgHooks", "tryRegisterDamageHooks" } } },
+    { name = "state", steps = { { "restore", "restoreHookFn" },
+        { "allyHits", "checkAllyHits" }, { "phases", "updatePhases" }, { "unstick", "unstickTurrets" } } },
+    { name = "settings", steps = { { "settings", "applyTurretSettings" } } },
+    { name = "canisters", snap = true, steps = { { "canisters", "refreshCanisters" } } },
+    { name = "wake", snap = true, steps = { { "wake", "wakeTurrets" } } },
+    { name = "inject", snap = true, steps = { { "purge", "purgeAllPlayers" }, { "inject", "injectAll" } } },
+    { name = "debug", steps = { { "dumpMonsters", "dumpMonsters" }, { "dumpDamage", "dumpDamageFunctions" },
+        { "ghostWatch", "ghostWatch" }, { "wormWatch", "wormWatch" } } },
+}
+-- a client (someone else's game) only draws the colours
+BG_CLIENT_SLICES = {
+    { name = "board", steps = { { "board", "boardStep" } } },
+    { name = "upgrades", steps = { { "upgrades", "upgradesSlice" } } },
+    { name = "lists", steps = { { "lists", "refreshLists", true } } },
+    { name = "settings", steps = { { "settings", "applyTurretSettings" } } },
+}
+bgCycle = { i = 0, client = false }
+
+function backgroundSliceMs()
+    return math.max(15, math.floor(cfg.backgroundIntervalMs / #BG_SLICES))
+end
+
+function runSlice(slice)
+    local t0 = os.clock()
+    local parts = {}
+    tickSnap = nil
+    if slice.snap then
+        local okSnap = pcall(function() timed("snapshot", function() tickSnap = monstersNow() end) end)
+        if not okSnap then tickSnap = nil end
+    end
+    local okSteps, errSteps = pcall(function()
+        for _, st in ipairs(slice.steps) do
+            local fn = _ENV[st[2]]
+            local dt = 0
+            if type(fn) == "function" then dt = timed(st[1], fn, st[3]) end
+            if dt >= 5 then parts[#parts + 1] = string.format("%s=%.0f", st[1], dt) end
+        end
+    end)
+    tickSnap = nil   -- never survives this frame, even after an error
+    if not okSteps then logErr("background " .. slice.name, errSteps) end
+    local total = (os.clock() - t0) * 1000
+    if total > (perf.worstSlice or 0) then perf.worstSlice, perf.worstSliceName = total, slice.name end
+    if cfg.debugLogs and total >= 15 then
+        log("SLOW background slice %s: %.0f ms (%s)", slice.name, total, table.concat(parts, " "))
     end
 end
 
 function background()
-    local client = false
-    pcall(function() client = amClient() end)
-    pcall(boardStep)
-    if client then
-        pcall(refreshLists, true)
-        pcall(applyTurretSettings)
-        flushStats(false)
-        return
+    -- a new cycle starts with the first slice: host or client is decided once per cycle
+    if bgCycle.i == 0 then
+        local client = false
+        pcall(function() client = amClient() end)
+        bgCycle.client = client
     end
-    local steps = {
-        { "hooks", tryRegisterHooks }, { "lists", refreshLists, true },
-        { "dmgHooks", tryRegisterDamageHooks }, { "restore", restoreHookFn }, { "allyHits", checkAllyHits },
-        { "phases", updatePhases }, { "canisters", refreshCanisters }, { "unstick", unstickTurrets }, { "settings", applyTurretSettings }, { "wake", wakeTurrets },
-        { "purge", purgeAllPlayers }, { "inject", injectAll }, { "dumpMonsters", dumpMonsters },
-        { "dumpDamage", dumpDamageFunctions }, { "ghostWatch", ghostWatch }, { "wormWatch", wormWatch },
-    }
-    local total, parts = 0, {}
-    -- the snapshot holds UObjects: it must NEVER survive this tick, even after an error
-    tickSnap = nil
-    local okSnap = pcall(function()
-        timed("snapshot", function()
-            refreshLists(true)
-            tickSnap = monstersNow()
-        end)
-    end)
-    if not okSnap then tickSnap = nil end
-    local okSteps, errSteps = pcall(function()
-        for _, st in ipairs(steps) do
-            local dt = timed(st[1], st[2], st[3])
-            total = total + dt
-            if dt >= 5 then parts[#parts + 1] = string.format("%s=%.0f", st[1], dt) end
-        end
-    end)
-    tickSnap = nil
-    if not okSteps then logErr("background steps", errSteps) end
-    if cfg.debugLogs and total >= 30 then log("SLOW background tick: %.0f ms (%s)", total, table.concat(parts, " ")) end
-    flushStats(false)
-    flushPerf()
+    local list = bgCycle.client and BG_CLIENT_SLICES or BG_SLICES
+    bgCycle.i = bgCycle.i + 1
+    local slice = list[bgCycle.i]
+    if slice then runSlice(slice) end
+    -- the client list is shorter: it waits out the rest of the cycle doing nothing
+    if bgCycle.i >= #BG_SLICES then
+        bgCycle.i = 0
+        flushStats(false)
+        flushPerf()
+    end
 end
 
 -- v0.9.6: the 100 ms LoopAsync + ExecuteInGameThread of v0.9.4 was removed (two crashes
@@ -742,7 +844,7 @@ bgTimer = { waiting = false, fallback = false }
 function startLoopAsyncFallback(why)
     if bgTimer.fallback then return end
     bgTimer.fallback = true
-    LoopAsync(cfg.backgroundIntervalMs, function()
+    LoopAsync(backgroundSliceMs(), function()
         ExecuteInGameThread(function()
             local ok, err = pcall(background)
             if not ok then logErr("background", err) end
@@ -755,7 +857,7 @@ end
 function scheduleBackground()
     if bgTimer.waiting or bgTimer.fallback then return end
     bgTimer.waiting = true
-    local ok, err = pcall(ExecuteInGameThreadWithDelay, cfg.backgroundIntervalMs, backgroundRun)
+    local ok, err = pcall(ExecuteInGameThreadWithDelay, backgroundSliceMs(), backgroundRun)
     if not ok then
         bgTimer.waiting = false
         logErr("timer background", err)
@@ -771,7 +873,7 @@ function backgroundRun()
 end
 
 if type(ExecuteInGameThreadWithDelay) == "function" then
-    log("TIMERS: game thread (ExecuteInGameThreadWithDelay)")
+    log("TIMERS: game thread (ExecuteInGameThreadWithDelay), background split in %d slices of %d ms", #BG_SLICES, backgroundSliceMs())
     scheduleBackground()
 else
     startLoopAsyncFallback("older UE4SS: no ExecuteInGameThreadWithDelay")

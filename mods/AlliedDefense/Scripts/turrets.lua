@@ -567,6 +567,9 @@ function tryRegisterHooks()
         interval = (hookCheck.mapHook and now0 <= hookCheck.windowUntil) and 2 or 30
     end
     if (now0 - hookCheck.last) < interval then return end
+    -- v1.4.7: the lobby's Board is there = no mission, no turret: the class lookup (14 ms when the
+    -- class is not loaded) waits. A mission is not a map load here, so the Board is the signal.
+    if board and board.present then return end
     hookCheck.last = now0
     local cls = safe(function() return StaticFindObject(cfg.turretClassPath) end)
     if not valid(cls) then hookCheck.missing = true return end

@@ -238,6 +238,13 @@ AlliedDefense-SpeciesUnknown/
 
 ## Changelog
 
+- **1.4.7** — smoother frame times. The mod's once-per-second background work (monster and
+  turret lists, phases, wake-ups, target injection, canisters, settings) used to run in a single
+  frame, which showed up as a frame-time spike every second. The same work, at the same rate, is
+  now split into 9 small slices run on separate frames. In the lobby, the Board and UPGRADES
+  pages (8 each) are refreshed a few at a time instead of all at once (11-14 ms every second
+  before), and the turret class is no longer looked up while in the lobby (14 ms every 30 s). With debug logs, PERF also reports
+  the longest slice, i.e. what the loop costs a single frame.
 - **1.4.6** — turrets no longer shoot buried monsters. The sand worm (`BP_SmallSandWorm_C`) and
   the snow face hugger (`BP_SnowSpider_C`) dig into the ground; the game kept its target on them
   and a turret could fire into the sand or snow for minutes. While their `IsUnderground` flag is

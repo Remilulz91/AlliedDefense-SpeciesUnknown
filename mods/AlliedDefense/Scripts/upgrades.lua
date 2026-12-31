@@ -439,23 +439,26 @@ function upgInstallHooks()
     log("UPGRADES: upgrade page hooks in")
 end
 
--- ~1 s, from boardStep (game thread)
+-- ~1 s, from its own background slice (game thread)
 function upgradesStep()
     if not cfg.boardUpgrades then return end
     if not valid(FindFirstOf(UPG.pageClass)) then return end
     upgInstallHooks()
-    local added, pages = 0, 0
-    for _, w in ipairs(upgPages()) do
+    UPG.rot = UPG.rot or {}
+    local pages = 0
+    -- v1.4.7: a few pages per call, all of them when one is missing our entries (boardRotate)
+    local added = boardRotate(UPG.rot, upgPages(), function(w)
         local ok, res = pcall(upgFit, w)
-        if not ok then upgLogOnce("fit", "UPGRADES: could not add the entries: %s", tostring(res))
-        elseif res > 0 then added = added + res pages = pages + 1 end
+        if not ok then upgLogOnce("fit", "UPGRADES: could not add the entries: %s", tostring(res)) res = 0
+        elseif res > 0 then pages = pages + 1 end
         for key, e in pairs(upgEntries(w)) do
             for _, it in ipairs(UPGRADES) do
                 if it.key == key then pcall(upgDress, e, it, nil) end
             end
         end
         for _, hd in ipairs(headersOf(w)) do pcall(dressHeader, hd) end
-    end
+        return res
+    end, false)
     if added > 0 then
         log("UPGRADES: %d entries added to %d UPGRADES page(s) (calibration %d, dampers %d)", added, pages,
             UPG.levels.calibration or 0, UPG.levels.dampers or 0)

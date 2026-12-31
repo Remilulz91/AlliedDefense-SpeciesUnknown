@@ -213,9 +213,11 @@ function flushPerf()
             out[#out + 1] = string.format("%s n=%d tot=%.0f max=%.0f", k, p.n, p.total, p.max)
         end
     end
-    log("PERF 30s: total %.0f ms (%.1f ms/s), Lua %.0f KB | %s", grand, grand / 30,
-        collectgarbage("count"), table.concat(out, "  "))
+    -- v1.4.7: the longest single background slice = the frame-time cost of the loop
+    log("PERF 30s: total %.0f ms (%.1f ms/s), worst slice %.1f ms (%s), Lua %.0f KB | %s", grand, grand / 30,
+        perf.worstSlice or 0, perf.worstSliceName or "-", collectgarbage("count"), table.concat(out, "  "))
     perf.parts = {}
+    perf.worstSlice, perf.worstSliceName = 0, nil
 end
 
 -- v1.3.1: colours are NOT replicated (each PC draws its own turret lights), so a friend
